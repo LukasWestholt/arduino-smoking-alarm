@@ -1,4 +1,5 @@
 #include "SdsDustSensor.h"
+#include "RunningAverage.h"   // Library Manager: "RunningAverage" by Rob Tillaart
 // #include "Wire.h"
 // #include "LiquidCrystal_I2C.h"
 
@@ -14,10 +15,21 @@ SdsDustSensor sds(rxPin, txPin);
 bool alarm = false;
 const int min_alarmcount = 3;
 int alarmcount = 0;
+// Fixed Feinstaub thresholds, used only until the rolling baseline below is
+// filled (i.e. during the first ~baselineWindow loops after power-up).
 // PM10 Feinstaub: Grenzwert 15 µg/m³
 // PM2.5 Feinstaub: Grenzwert 5 µg/m³
 const int threshold_10 = 32;
 const int threshold_25 = 16;
+
+// Moving-baseline edge detection (takes over once the baseline is warmed up):
+// a rolling average of recent readings forms an adaptive baseline, and the
+// alarm fires when a new reading rises more than edgeDelta above that baseline.
+const int baselineWindow = 30;    // samples kept for the rolling baseline (~30 loops)
+const float edgeDelta_25 = 10.0;  // PM2.5 rise above baseline that counts as an edge (µg/m³)
+const float edgeDelta_10 = 15.0;  // PM10 rise above baseline that counts as an edge (µg/m³)
+RunningAverage baseline25(baselineWindow);
+RunningAverage baseline10(baselineWindow);
 volatile int tastercount = 0;
 
 // LiquidCrystal_I2C lcd(0x27, 16, 2);
@@ -95,14 +107,29 @@ void loop() {
     //min 1 max 5
     float x = pm.pm25/4;    //1-20
     float y = pm.pm10/9;    //5-45
-    int val = min(max(max(x, y), 5),1);
+    int val = constrain((int) max(x, y), 1, 5);
     SwitchLights(val);
 
-    if (pm.pm10 > threshold_10 || pm.pm25 > threshold_25) {
+    bool triggered;
+    if (baseline25.getCount() < baselineWindow) {
+      // Baseline not yet warmed up: fall back to the fixed Feinstaub thresholds.
+      triggered = (pm.pm10 > threshold_10 || pm.pm25 > threshold_25);
+    } else {
+      // Adaptive edge detection: compare against the baseline *before* folding
+      // this reading into it, so a sharp rise still stands out from the average.
+      triggered = (pm.pm25 - baseline25.getAverage() > edgeDelta_25) ||
+                  (pm.pm10 - baseline10.getAverage() > edgeDelta_10);
+    }
+
+    baseline25.addValue(pm.pm25);
+    baseline10.addValue(pm.pm10);
+
+    if (triggered) {
       alarmcount++;
     } else {
       alarmcount--;
     }
+    alarmcount = constrain(alarmcount, 0, min_alarmcount);
 
     if (alarmcount >= min_alarmcount) {alarm = true;}
     if (alarmcount == 0) {alarm = false;}

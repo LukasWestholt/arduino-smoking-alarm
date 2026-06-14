@@ -17,7 +17,11 @@ arduino-cli upload  --fqbn arduino:avr:uno -p /dev/ttyUSB0 .
 arduino-cli monitor -p /dev/ttyUSB0 -c baudrate=9600   # serial debug output
 ```
 
-Required library: **SdsDustSensor** (`nettigo/Nova Fitness Sds dust sensors library`). `LiquidCrystal_I2C` + `Wire` are referenced only in commented-out LCD code.
+Required libraries (install via the Arduino IDE Library Manager):
+- **SdsDustSensor** (`nettigo/Nova Fitness Sds dust sensors library`)
+- **RunningAverage** by Rob Tillaart — rolling baseline for the alarm's edge detection
+
+`LiquidCrystal_I2C` + `Wire` are referenced only in commented-out LCD code.
 
 ## Hardware wiring (pin map in `main.ino`)
 
@@ -32,7 +36,7 @@ The whole program is `setup()` + a polling `loop()`; understanding three pieces 
 
 - **`SwitchLights(level)`** maps a 0–6 level to a red/yellow/green LED pattern. Levels 1–5 are normal air-quality bands derived from PM readings; `0` = sensor read failure (all off); `6` = all-on, used as a startup self-test. The level is computed each loop from `pm25/4` and `pm10/9`, taking the worst of the two.
 
-- **Alarm hysteresis (`alarmcount`)** — instead of triggering on a single reading, each loop increments `alarmcount` when PM exceeds `threshold_10`/`threshold_25` and decrements otherwise. Alarm latches on at `min_alarmcount` (3) and only clears when the count returns to 0. Adjust thresholds at the top of the file; the µg/m³ regulatory limits are noted in comments above them.
+o- **Adaptive edge detection + hysteresis (`alarmcount`)** — the alarm trigger is mostly not a fixed threshold. Two `RunningAverage` instances (`baseline25`/`baseline10`, window `baselineWindow`) hold a rolling baseline of recent readings; a loop counts as an "edge" when the new reading rises more than `edgeDelta_25`/`edgeDelta_10` above that baseline (compared *before* the reading is folded into the average). During warm-up — the first `baselineWindow` loops after power-up, while the baseline isn't full yet — it falls back to the fixed `threshold_10`/`threshold_25` Feinstaub limits instead. Each loop increments `alarmcount` on a trigger and decrements otherwise, with `alarmcount` clamped to `[0, min_alarmcount]`. Alarm latches on at `min_alarmcount` (3) and clears at 0. Tune sensitivity via the `edgeDelta_*`, `baselineWindow`, and `threshold_*` constants at the top of the file.
 
 - **Snooze via `tastercount`** — the button ISR sets `volatile tastercount = 300`; each loop decrements it, and the alarm is muted while it is non-zero. Because the loop delay is ~250–500 ms, 300 ticks is the rough "5 minutes" snooze the serial messages refer to. Timing is loop-delay-dependent, not wall-clock — changing the `delay()` values changes the snooze duration.
 
